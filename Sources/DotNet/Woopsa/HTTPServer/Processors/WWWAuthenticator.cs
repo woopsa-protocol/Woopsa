@@ -24,23 +24,12 @@ namespace Woopsa
 
         public virtual bool Process(HTTPRequest request, HTTPResponse response)
         {
-            string username;
-            string password;
+            string username = null;
+            string password = null;
             bool authenticated;
             _currentUserName = null;
             if (request.Headers.ContainsKey(HTTPHeader.Authorization))
-            {
-                string authString = request.Headers[HTTPHeader.Authorization].Split(' ')[1];
-                authString = Encoding.GetEncoding("ISO-8859-1").GetString(Convert.FromBase64String(authString));
-                string[] parts = authString.Split(':');
-                username = parts[0];
-                password = parts[1];
-            }
-            else
-            {
-                username = null;
-                password = null;
-            }
+                TryDecodeCredentials(request.Headers[HTTPHeader.Authorization], out username, out password);
             authenticated = Authenticate(request, username, password);
             if (authenticated)
                 _currentUserName = username;
@@ -53,10 +42,49 @@ namespace Woopsa
         }
 
         /// <summary>
+        /// Decodes the credentials of the Basic scheme (RFC 7617). Only the first colon separates
+        /// the user name from the password, so the password itself can contain colons.
+        /// </summary>
+        /// <returns>false if the header does not contain valid Basic credentials</returns>
+        private static bool TryDecodeCredentials(string header, out string username, out string password)
+        {
+            username = null;
+            password = null;
+            string[] parts = header.Split(new[] { ' ' }, 2);
+            if (parts.Length != 2 || !parts[0].Equals("Basic", StringComparison.OrdinalIgnoreCase))
+                return false;
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(parts[1].Trim());
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+            string credentials;
+            try
+            {
+                credentials = new UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                // Older clients send ISO-8859-1
+                credentials = Encoding.GetEncoding("ISO-8859-1").GetString(bytes);
+            }
+            int separator = credentials.IndexOf(':');
+            if (separator < 0)
+                return false;
+            username = credentials.Substring(0, separator);
+            password = credentials.Substring(separator + 1);
+            return true;
+        }
+
+        /// <summary>
         /// 
         /// </summary>
-        /// <param name="username">null if no Authorization received in HTTP headers</param>
-        /// <param name="password">null if no Authorization received in HTTP headers</param>
+        /// <param name="username">null if no valid Authorization received in HTTP headers</param>
+        /// <param name="password">null if no valid Authorization received in HTTP headers</param>
         /// <returns></returns>
         protected abstract bool Authenticate(HTTPRequest request, string username, string password);
 

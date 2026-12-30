@@ -196,15 +196,9 @@ namespace Woopsa
             {
                 if (!_notificationsLost)
                 {
-                    _lastRemovedNotificationId = _pendingNotifications.RemoveOlder(_lastRemovedNotificationId, lastNotificationId);
-                    // Wait notifications if none is available
-                    if (_pendingNotifications.Count == 0)
-                    {
-                        _waitNotificationEvent.Reset();
-                        WaitHandle.WaitAny(new WaitHandle[] { _waitStopEvent, _waitNotificationEvent }, timeout);
-                    }
-                    // prepare result with all available notifications without dequeueing
-                    result.AddRange(_pendingNotifications.PeekNotifications(WoopsaSubscriptionServiceConst.MaxGroupedNotificationCount));
+                    _lastRemovedNotificationId = _pendingNotifications.RemoveOlder(
+                        _lastRemovedNotificationId, lastNotificationId, _lastDeliveredNotificationId);
+                    WaitPendingNotifications(result, timeout);
                 }
                 else
                     throw new WoopsaNotificationsLostException("Notifications have been lost because the queue was full. Acknowledge the error by calling WaitNotification with LastNotificationId = 0");
@@ -212,17 +206,32 @@ namespace Woopsa
             else
             {
                 _notificationsLost = false;
-                // Wait notifications if none is available
-                if (_pendingNotifications.Count == 0)
-                {
-                    _waitNotificationEvent.Reset();
-                    WaitHandle.WaitAny(new WaitHandle[] { _waitStopEvent, _waitNotificationEvent }, timeout);
-                }
-                // prepare result with all available notifications without dequeueing
-                result.AddRange(_pendingNotifications.PeekNotifications(WoopsaSubscriptionServiceConst.MaxGroupedNotificationCount));
+                WaitPendingNotifications(result, timeout);
             }
             _watchClientActivity.Restart();
             return result;
+        }
+
+        /// <summary>
+        /// Adds all available notifications without dequeueing them, waits if there is none.
+        /// </summary>
+        private void WaitPendingNotifications(WoopsaServerNotifications result, TimeSpan timeout)
+        {
+            WaitHandle[] events = new WaitHandle[] { _waitStopEvent, _waitNotificationEvent };
+            Stopwatch watch = Stopwatch.StartNew();
+            // The event can still be set for notifications that are already delivered, so check again
+            // after each wait. Resetting it here instead would lose a notification that arrives now.
+            while (_pendingNotifications.Count == 0)
+            {
+                TimeSpan remaining = timeout - watch.Elapsed;
+                if (remaining <= TimeSpan.Zero || WaitHandle.WaitAny(events, remaining) != 1)
+                    break;
+            }
+            IWoopsaNotification[] notifications =
+                _pendingNotifications.PeekNotifications(WoopsaSubscriptionServiceConst.MaxGroupedNotificationCount);
+            if (notifications.Length > 0)
+                _lastDeliveredNotificationId = notifications[notifications.Length - 1].Id;
+            result.AddRange(notifications);
         }
 
         internal bool OnCanWatch(BaseWoopsaSubscriptionServiceSubscription subscription, IWoopsaProperty itemProperty)
@@ -273,6 +282,7 @@ namespace Woopsa
         private int _lastSubscriptionId;
         private int _lastNotificationId;
         private int _lastRemovedNotificationId;
+        private int _lastDeliveredNotificationId;
 
         private Dictionary<int, BaseWoopsaSubscriptionServiceSubscription> _subscriptions;
         private NotificationConcurrentQueue _pendingNotifications;
@@ -349,9 +359,16 @@ namespace Woopsa
             }
         }
 
-        public int RemoveOlder(int notificationIdAgeOrigin, int notificationIdToRemoveUpTo)
+        /// <summary>
+        /// Removes the notifications that the client has acknowledged. An id that was never
+        /// delivered acknowledges nothing, otherwise the client would lose notifications.
+        /// </summary>
+        public int RemoveOlder(int notificationIdAgeOrigin, int notificationIdToRemoveUpTo, int lastDeliveredNotificationId)
         {
             int newAgeOrigin = notificationIdAgeOrigin;
+            if (notificationAge(notificationIdAgeOrigin, notificationIdToRemoveUpTo) >
+                notificationAge(notificationIdAgeOrigin, lastDeliveredNotificationId))
+                return newAgeOrigin;
             lock (_notifications)
             {
                 LinkedListNode<PairSubscriptionNotification> node = _notifications.First;
@@ -382,8 +399,6 @@ namespace Woopsa
                     var next = node.Next;
                     if (node.Value.Value.SubscriptionId == subscriptionId)
                         _notifications.Remove(node);
-                    else
-                        break;
                     node = next;
                 }
             }
@@ -393,7 +408,8 @@ namespace Woopsa
         {
             int age = notificationId - notificationIdOrigin;
             if (age < 0)
-                age += WoopsaSubscriptionServiceConst.MaximumNotificationId + age; // Note : Id restart from 1
+                // Ids run from the minimum up to the maximum - 1 and then start again
+                age += WoopsaSubscriptionServiceConst.MaximumNotificationId - WoopsaSubscriptionServiceConst.MinimumNotificationId;
             return age;
         }
 

@@ -287,7 +287,9 @@ namespace Woopsa
 
         public static string JsonValueText(this IWoopsaValue value)
         {
-            if (MustQuote(value.Type))
+            if (value.Type == WoopsaValueType.Null)
+                return WoopsaConst.WoopsaNull;
+            else if (MustQuote(value.Type))
                 return ValueEscapeCharacter + JsonEscape(value.AsText) + ValueEscapeCharacter;
             else
                 return value.AsText;
@@ -297,10 +299,7 @@ namespace Woopsa
         {
             stringBuilder.Append(ElementOpen);
             // Value
-            if (MustQuote(value.Type))
-                SerializeKeyValue(stringBuilder, KeyValue, value.AsText, true, true);
-            else
-                SerializeKeyValue(stringBuilder, KeyValue, value.AsText, false, false);
+            SerializeKeyValue(stringBuilder, KeyValue, value.JsonValueText(), false, false);
             stringBuilder.Append(ElementSeparator);
             // Type
             SerializeKeyValue(stringBuilder, KeyType, value.Type.ToString(), true, false);
