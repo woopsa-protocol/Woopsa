@@ -21,48 +21,47 @@ var MultiRequestHandler = function MultiRequestHandler(woopsaObject){
         if ( !isArray(requests) ){
             throw new exceptions.WoopsaInvalidOperationException("MultiRequest needs an array of requests.");
         }
-        var results = [];
-        var countAsync = 0;
-        var doneAsync = 0;
-        for ( var i in requests ){
-            if ( requests[i].Verb !== 'meta' ){
-                countAsync++;
-            }
+        if ( requests.length === 0 ){
+            done([]);
+            return;
         }
-        for ( var i in requests ){
-            var request = requests[i];
-            var element = woopsaUtils.getByPath(woopsaObject, request.Path);
-            var newResult = {Id: request.id};
-            results.push(newResult);
-            if ( request.Verb === 'meta' ){
-                newResult.Result = adapter.generateMetaObject(element);
-            }else if ( request.Verb === 'read' ){
-                adapter.readProperty(element, resultCallback.bind(this, results.length-1));
-            }else if ( request.Verb === 'write' ){
-                adapter.writeProperty(element, request.Value, resultCallback.bind(this, results.length-1));
-            }else if ( request.Verb === 'invoke' ){
-                adapter.invokeMethod(element, request.Arguments, resultCallback.bind(this, results.length-1))
-            }else{
-                throw new exceptions.WoopsaInvalidOperationException("Invalid MultiRequest verb " + request.Verb);
-            }
-        }        
-        if ( countAsync === 0 ){
-            // If there were no invokes, we can immediately
-            // send the result.
-            // Otherwise, the done callback will be called
-            // when all invoke's are done.
-            done(results);
+        var results = [];
+        var pending = requests.length;
+        for ( var i = 0; i < requests.length; i++ ){
+            results.push({Id: requests[i].Id});
+        }
+        for ( var i = 0; i < requests.length; i++ ){
+            execute(requests[i], resultCallback.bind(this, i));
         }
 
         function resultCallback(resultIndex, value, error){
-            doneAsync++;
-            if ( typeof error !== 'undefined' )
-                results[resultIndex].Result = error;
-            else
-                results[resultIndex].Result = value;
-            if ( countAsync === doneAsync ){
+            results[resultIndex].Result = (typeof error !== 'undefined') ? woopsaUtils.toError(error) : value;
+            if ( --pending === 0 ){
                 done(results);
             }
+        }
+    }
+
+    // An error belongs to its request, the other requests are still executed
+    function execute(request, callback){
+        try{
+            var element = woopsaUtils.getByPath(woopsaObject, String(request.Path));
+            if ( typeof element === 'undefined' ){
+                throw new exceptions.WoopsaNotFoundException("WoopsaElement not found for path " + request.Path);
+            }
+            if ( request.Verb === 'meta' && typeof element.getItems !== 'undefined' ){
+                callback(adapter.generateMetaObject(element));
+            }else if ( request.Verb === 'read' && typeof element.read !== 'undefined' ){
+                adapter.readProperty(element, callback);
+            }else if ( request.Verb === 'write' && typeof element.read !== 'undefined' ){
+                adapter.writeProperty(element, request.Value, callback);
+            }else if ( request.Verb === 'invoke' && typeof element.invoke !== 'undefined' ){
+                adapter.invokeMethod(element, request.Arguments, callback);
+            }else{
+                throw new exceptions.WoopsaInvalidOperationException("Cannot " + request.Verb + " " + request.Path);
+            }
+        }catch (e){
+            callback(undefined, e);
         }
     }
 }

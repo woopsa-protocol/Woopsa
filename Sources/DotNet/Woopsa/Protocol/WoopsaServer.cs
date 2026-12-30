@@ -329,7 +329,7 @@ namespace Woopsa
                                 result = ReadValue(request.Subroute);
                                 break;
                             case WoopsaVerb.Write:
-                                result = WriteValue(request.Subroute, request.Body["value"]);
+                                result = WriteValue(request.Subroute, request.Body?["value"]);
                                 break;
                             case WoopsaVerb.Invoke:
                                 result = InvokeMethod(request.Subroute, request.Body);
@@ -423,12 +423,35 @@ namespace Woopsa
 
         internal string WriteValue(string path, string value)
         {
-            return WriteValue(path, (woopsaValueType) => WoopsaValue.CreateUnchecked(value, woopsaValueType));
+            return WriteValue(path, (woopsaValueType) => ConvertReceived(value, woopsaValueType,
+                () => WoopsaValue.CreateChecked(value, woopsaValueType)));
         }
 
         internal string WriteValueDeserializedJson(string path, object deserializedJson)
         {
-            return WriteValue(path, (woopsaValueType) => WoopsaValue.DeserializedJsonToWoopsaValue(deserializedJson, woopsaValueType));
+            // A client writes null to clear a text
+            return WriteValue(path, (woopsaValueType) => deserializedJson == null && woopsaValueType == WoopsaValueType.Text ?
+                new WoopsaValue(string.Empty) :
+                ConvertReceived(deserializedJson, woopsaValueType,
+                () => WoopsaValue.DeserializedJsonToWoopsaValue(deserializedJson, woopsaValueType)));
+        }
+
+        /// <summary>
+        /// Reports a missing or malformed value as an error of the client (400), not of the server (500).
+        /// </summary>
+        private static WoopsaValue ConvertReceived(object received, WoopsaValueType type, Func<WoopsaValue> convert)
+        {
+            if (received == null)
+                throw new WoopsaInvalidOperationException(String.Format("Missing value of type {0}", type));
+            try
+            {
+                return convert();
+            }
+            catch (Exception e)
+            {
+                throw new WoopsaInvalidOperationException(
+                    String.Format("Cannot convert the received value to type {0}", type), e);
+            }
         }
 
         static WoopsaValue[] NoArguments = new WoopsaValue[0];
@@ -505,8 +528,8 @@ namespace Woopsa
                 {
                     object argumentValue = arguments[argumentName];
                     if (argumentValue != null)
-                        return WoopsaValue.DeserializedJsonToWoopsaValue(
-                            argumentValue, woopsaValueType);
+                        return ConvertReceived(argumentValue, woopsaValueType,
+                            () => WoopsaValue.DeserializedJsonToWoopsaValue(argumentValue, woopsaValueType));
                     else
                         return null;
                 });
@@ -520,7 +543,8 @@ namespace Woopsa
                 {
                     string argumentValue = arguments[argumentName];
                     if (argumentValue != null)
-                        return WoopsaValue.CreateChecked(argumentValue, woopsaValueType);
+                        return ConvertReceived(argumentValue, woopsaValueType,
+                            () => WoopsaValue.CreateChecked(argumentValue, woopsaValueType));
                     else
                         return null;
                 });

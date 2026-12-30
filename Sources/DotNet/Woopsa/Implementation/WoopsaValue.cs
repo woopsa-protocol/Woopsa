@@ -26,7 +26,8 @@ namespace Woopsa
                 switch (type)
                 {
                     case WoopsaValueType.Integer:
-                        long.Parse(text, CultureInfo.InvariantCulture);
+                        if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                            ulong.Parse(text, CultureInfo.InvariantCulture);
                         break;
                     case WoopsaValueType.Real:
                         double.Parse(text, CultureInfo.InvariantCulture);
@@ -98,6 +99,8 @@ namespace Woopsa
         {
             if (type == WoopsaValueType.JsonData)
                 return new WoopsaValue(Woopsa.WoopsaJsonData.CreateFromDeserializedData(deserializedJson));
+            else if (deserializedJson is string text)
+                return CreateChecked(text, type, timeStamp);
             else
                 return ToWoopsaValue(deserializedJson, type, timeStamp);
         }

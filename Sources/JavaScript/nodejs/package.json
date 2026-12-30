@@ -4,7 +4,7 @@
   "description": "Woopsa is the first fully open-source object-oriented protocol for automation and the Internet of Things",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/server.test.js"
   },
   "author": "Woopsa Protocol <woopsa@objectis.ch>",
   "license": "MIT",

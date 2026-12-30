@@ -179,9 +179,13 @@ namespace Woopsa
             {
                 _listener.Stop();
                 lock (_openTcpClients)
+                {
+                    // Together with the check in Listen: no client can be missed here, a missed
+                    // one would keep its thread reading and Dispose would never return
+                    _aborted = true;
                     foreach (var item in _openTcpClients)
                         item.Close();
-                _aborted = true;
+                }
                 if (_threadPool != null)
                     _threadPool.Terminate();
             }
@@ -228,6 +232,15 @@ namespace Woopsa
                     // The HandleClient method should NEVER close the stream
                     // as this is done from the upper scope.
                     TcpClient client = _listener.AcceptTcpClient();
+                    lock (_openTcpClients)
+                    {
+                        if (_aborted)
+                        {
+                            client.Close();
+                            break;
+                        }
+                        _openTcpClients.Add(client);
+                    }
                     client.NoDelay = true;
                     if (MultiThreaded)
                     {
@@ -289,8 +302,6 @@ namespace Woopsa
 
         private void HandleClient(TcpClient client)
         {
-            lock (_openTcpClients)
-                _openTcpClients.Add(client);
             try
             {
                 Stream stream = client.GetStream();
@@ -518,24 +529,28 @@ namespace Woopsa
 
         private Encoding InferEncoding(HTTPRequest request)
         {
-            //According to the HTTP spec, ISO-8859-1 is the default encoding when dealing with the web.
-            //However, UTF-8 has shown way more versatile and is thus used in most places.
-            Encoding clientEncoding = Encoding.GetEncoding("ISO-8859-1");
+            // Forms are UTF-8 unless the client names another encoding
+            // (https://url.spec.whatwg.org/#application/x-www-form-urlencoded).
             if (request.Headers.ContainsKey(HTTPHeader.ContentType))
             {
-                string[] typeParts = request.Headers[HTTPHeader.ContentType].Split(';');
-                string clientEncodingString = "ISO-8859-1";
-                foreach (string typePart in typeParts)
+                foreach (string typePart in request.Headers[HTTPHeader.ContentType].Split(';'))
                 {
-                    if (typePart.IndexOf("charset") != -1)
+                    string[] parameter = typePart.Split(new[] { '=' }, 2);
+                    if (parameter.Length == 2 &&
+                        parameter[0].Trim().Equals("charset", StringComparison.OrdinalIgnoreCase))
                     {
-                        clientEncodingString = typePart.Split('=')[1].Replace(" ", "");
-                        break;
+                        try
+                        {
+                            return Encoding.GetEncoding(parameter[1].Trim().Trim('"'));
+                        }
+                        catch (ArgumentException)
+                        {
+                            throw new HandlingException(HTTPStatusCode.BadRequest, "Unknown charset");
+                        }
                     }
                 }
-                clientEncoding = Encoding.GetEncoding(clientEncodingString);
             }
-            return clientEncoding;
+            return Encoding.UTF8;
         }
 
         private void ExtractQuery(HTTPRequest request, Encoding clientEncoding)

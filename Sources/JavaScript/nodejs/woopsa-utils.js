@@ -71,6 +71,8 @@ exports.inferWoopsaType = function (value){
  *                        if there is nothing to do.
  */
 exports.convertTo = function (value, type){
+    if ( typeof value === 'undefined' )
+        throw new exceptions.WoopsaInvalidOperationException("Missing value of type " + type);
     if ( type === 'Integer' ){
         if ( isNaN(parseInt(value)) )
             throw new exceptions.WoopsaInvalidOperationException("Cannot convert value " + value + " to type " + type);
@@ -82,14 +84,23 @@ exports.convertTo = function (value, type){
         else
             return parseFloat(value);
     }else if ( type === 'Logical' ){
-        if ( value.toLowerCase() === 'true' )
+        // A MultiRequest contains JSON booleans, a form contains text
+        var text = String(value).toLowerCase();
+        if ( text === 'true' )
             return true;
-        else if ( value.toLowerCase() === 'false' )
+        else if ( text === 'false' )
             return false;
         else
             throw new exceptions.WoopsaInvalidOperationException("Cannot convert value " + value + " to type " + type);
     }else if ( type === 'JsonData' ){
-        return JSON.parse(value);
+        // A MultiRequest contains the JSON data itself, a form contains it as text
+        if ( typeof value !== 'string' )
+            return value;
+        try{
+            return JSON.parse(value);
+        }catch (e){
+            throw new exceptions.WoopsaInvalidOperationException("Cannot convert value to type " + type + ": " + e.message);
+        }
     }else if ( type === 'DateTime' ){
         var parsedDate = new Date(value);
         if ( isNaN(parsedDate) ) // Warning: might not be consistent across implementations
@@ -213,4 +224,20 @@ exports.getPath = function (element){
             path = "/" + path;
     }
     return path;
+}
+
+/**
+ * Turns anything that was thrown into the error object of the protocol.
+ * @memberof Utils
+ * @param  {Object} exception A Woopsa exception or any JavaScript error
+ * @return {Object}           An object with Error, Message and Type
+ */
+exports.toError = function (exception){
+    if ( exception && exception.Error === true )
+        return exception;
+    return {
+        Type: (exception && exception.name) || "Error",
+        Message: String((exception && exception.message) || exception),
+        Error: true
+    };
 }
