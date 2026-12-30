@@ -34,6 +34,10 @@ var basicAuth = require('basic-auth');
  *                              /woopsa/meta/
  *                              /woopsa/read/... and so on.
  *                              Default: /woopsa/
+ *  - {String|Number} bodyLimit The largest accepted body of a write, invoke or
+ *                              MultiRequest, as a number of bytes or a text
+ *                              such as "1mb".
+ *                              Default: 16mb
  *  - {Function} typer          A function that accepts two parameters:
  *                              path and inferredType. If present, this
  *                              method will be called every time the Woopsa
@@ -69,7 +73,8 @@ var Server = function Server(element, options){
         expressApp: null,
         typer: null,
         listenCallback: nop,
-        checkAuthenticate: null
+        checkAuthenticate: null,
+        bodyLimit: '16mb'
     }
     options = woopsaUtils.defaults(options, defaultOptions);
 
@@ -101,10 +106,10 @@ var Server = function Server(element, options){
     if ( options.checkAuthenticate !== null ){
         expressApp.use(options.pathPrefix, this.authenticate.bind(this, options.checkAuthenticate));
     }
-    var urlencodedParser = bodyParser.urlencoded({extended: false});
+    var urlencodedParser = bodyParser.urlencoded({extended: false, limit: options.bodyLimit});
 
     // Create our 4 basic Woopsa routes
-    expressApp.get(new RegExp(options.pathPrefix + "meta/(.*)"), this.handleRequest.bind(this, "meta"));
+    expressApp.get(new RegExp(options.pathPrefix + "meta(?:/(.*))?$"), this.handleRequest.bind(this, "meta"));
     expressApp.get(new RegExp(options.pathPrefix + "read/(.*)"), this.handleRequest.bind(this, "read"));
     expressApp.post(new RegExp(options.pathPrefix + "write/(.*)"), urlencodedParser, this.handleRequest.bind(this, "write"));
     expressApp.post(new RegExp(options.pathPrefix + "invoke/(.*)"), urlencodedParser, this.handleRequest.bind(this, "invoke"));
@@ -126,14 +131,17 @@ Server.prototype.authenticate = function (checkAuthenticate, request, response, 
 }
 
 Server.prototype.handleRequest = function (type, request, response){
-    var path = "/" + request.params[0];
+    var path = "/" + (request.params[0] || "");
     path = woopsaUtils.removeExtraSlashes(path);
 
     // Detect requests that were cancelled by the client,
     // this happens frequently with subscriptions when the
     // page is refreshed fro example.
-    request.on("close", function (){
-        request.cancelled = true;
+    // The request itself also emits "close" once its body has been
+    // read (since Node.js 16), so only the response tells the two apart.
+    response.on("close", function (){
+        if ( !response.writableEnded )
+            request.cancelled = true;
     });
 
     try{
@@ -167,8 +175,10 @@ function respondError(response, exception){
     }else{
         statusCode = 500; // 500 Internal server error
     }
-    response.writeHead(statusCode, exception.message);
-    response.end(JSON.stringify(exception));    
+    var error = woopsaUtils.toError(exception);
+    // The status text of HTTP can't contain line breaks or characters outside ASCII
+    response.writeHead(statusCode, error.Message.replace(/[^\x20-\x7e]+/g, " "));
+    response.end(JSON.stringify(error));
 }
 
 function respond(request, response, result, error){

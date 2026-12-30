@@ -25,6 +25,9 @@ var MAX_NOTIFICATION_ID = 1000000000;
 var SubscriptionChannel = function SubscriptionChannel(notificationsQueueSize){
     this._subscriptions = {};
     this._notifications = [];
+    // How many notifications at the start of the queue the client has received
+    this._deliveredCount = 0;
+    this._waiting = [];
     this._notificationsQueueSize = notificationsQueueSize;
     this._lastSubscriptionId = 1;
     this._lastNotificationId = 1;
@@ -52,6 +55,11 @@ SubscriptionChannel.prototype = {
         if ( typeof this._subscriptions[subscriptionId] !== 'undefined' ){
             this._subscriptions[subscriptionId].dispose();
             delete this._subscriptions[subscriptionId];
+            var isOther = function (notification){
+                return notification.SubscriptionId !== subscriptionId;
+            };
+            this._deliveredCount = this._notifications.slice(0, this._deliveredCount).filter(isOther).length;
+            this._notifications = this._notifications.filter(isOther);
             return true;
         }else{
             return false;
@@ -59,23 +67,31 @@ SubscriptionChannel.prototype = {
     },
     waitNotification: function (lastNotificationId, done){
         this._lastActivity = new Date();
-        // We create a new callback that is bound with the
-        // last notification Id called by the client
-        this._doneCallback = function (lastNotificationId){
-            done(this.getNotifications(lastNotificationId));
-            clearTimeout(this._doneTimeoutId);
-            delete this._doneCallback;
-        }.bind(this, lastNotificationId);
-
-        // We set a timeout to call our done callback
-        // after at most 5 seconds. If notifications arrived
-        // in the meantime, we will clear this timeout
-        // and call the newly created done callback
-        this._doneTimeoutId = setTimeout(function (){
-            done(this.getNotifications(lastNotificationId));
-            delete this._doneCallback;
-            delete this._doneTimeoutId;
-        }.bind(this), DEFAULT_WAIT_NOTIFICATION_TIMEOUT);
+        if ( this._notificationsLost === true && lastNotificationId !== 0 ){
+            done(undefined, new exceptions.WoopsaNotificationsLostException("Notifications have been lost because the queue was full. Acknowledge the error by calling WaitNotification with LastNotificationId = 0"));
+            return;
+        }
+        this._notificationsLost = false;
+        this.acknowledge(lastNotificationId);
+        if ( this._notifications.length !== 0 ){
+            done(this.getNotifications());
+            return;
+        }
+        // Nothing is available yet: answer as soon as a notification
+        // arrives, or with an empty list after the timeout.
+        var waiting = function (){
+            clearTimeout(timeoutId);
+            this._waiting.splice(this._waiting.indexOf(waiting), 1);
+            this._lastActivity = new Date();
+            done(this.getNotifications());
+        }.bind(this);
+        var timeoutId = setTimeout(waiting, DEFAULT_WAIT_NOTIFICATION_TIMEOUT);
+        this._waiting.push(waiting);
+    },
+    finishWaiting: function (){
+        this._waiting.slice().forEach(function (waiting){
+            waiting();
+        });
     },
     onPublish: function (notifications){
         for ( var i in notifications ){
@@ -83,45 +99,39 @@ SubscriptionChannel.prototype = {
             if ( this._lastNotificationId > MAX_NOTIFICATION_ID )
                 this._lastNotificationId = 1;
             this._notifications.push(notifications[i]);
-            if ( this._notifications.length >= this._notificationsQueueSize ){
+            if ( this._notifications.length > this._notificationsQueueSize ){
                 // If the queue is full, raise the notificationsLost flag
                 // and remove the oldest notification in the queue.
                 // The WaitNotification method will then throw an exception
                 // until the client has acknowledged the loss of notifications
                 this._notificationsLost = true;
                 this._notifications.splice(0, 1);
+                this._deliveredCount = Math.max(0, this._deliveredCount - 1);
             }
         }
-        if ( typeof this._doneCallback !== 'undefined' ){
-            this._doneCallback();
+        this.finishWaiting();
+    },
+    // Removes the notifications up to the given one. An id that was never
+    // delivered acknowledges nothing, otherwise the client would lose notifications.
+    acknowledge: function (lastNotificationId){
+        for ( var i = 0; i < this._deliveredCount; i++ ){
+            if ( this._notifications[i].Id === lastNotificationId ){
+                this._notifications.splice(0, i + 1);
+                this._deliveredCount -= i + 1;
+                return;
+            }
         }
     },
-    getNotifications: function (lastNotificationId){
-        if ( this._notificationsLost === true && lastNotificationId !== 0 ){
-            return new exceptions.WoopsaNotificationsLostException("Notifications have been lost because the queue was full. Acknowledge the error by calling WaitNotification with LastNotificationId = 0");
-        }else{
-            this._notificationsLost = false;
-        }
-        if ( this._notifications.length === 0 ){
-            return {};
-        }
-        var returnNotifications = [];
-        for ( var i = 0; i < this._notifications.length; i++ ){
-            if ( this._notifications[i].Id > lastNotificationId ){
-                returnNotifications.push(this._notifications[i]);
-            }
-        }
-        this._notifications = returnNotifications;
-        return returnNotifications;
+    getNotifications: function (){
+        this._deliveredCount = this._notifications.length;
+        return this._notifications.slice();
     },
     dispose: function (){
         for ( var i in this._subscriptions ){
             this._subscriptions[i].dispose();
             delete this._subscriptions[i];
         }
-        delete this._doneCallback;
-        clearTimeout(this._doneTimeoutId);
-        delete this._doneTimeoutId;
+        this.finishWaiting();
     }
 }
 
